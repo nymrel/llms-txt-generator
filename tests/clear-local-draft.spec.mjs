@@ -118,3 +118,46 @@ test("clear draft remains a reachable 44px action at 320 and 390 CSS pixels",asy
   }
 });
 
+
+async function disableCopy(page) {
+  await page.evaluate(()=>{
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:()=>Promise.reject(Error("synthetic denied"))},configurable:true});
+    document.execCommand=()=>false;
+  });
+}
+test("verified cross-tab clear scrubs owned manual copy dialog only",async({context})=>{
+  const a=await context.newPage(), b=await context.newPage();await loadExample(a);await b.goto(tool);
+  await disableCopy(b);await b.locator("#btn-copy").evaluate(el=>el.click());
+  const owned=b.locator("dialog[open] textarea");await expect(owned).toHaveValue(/Amaro & Co/);
+  // Unrelated dialog state is outside this tool's copy generation.
+  await b.evaluate(()=>{const d=document.createElement("dialog");d.id="other-fixture-dialog";d.innerHTML='<textarea>separate fixture</textarea>';document.body.append(d);});
+  a.once("dialog",d=>d.accept());await clear(a).click();await emptyFields(b);
+  await expect(owned).toHaveCount(0);await expect(b.locator("#other-fixture-dialog textarea")).toHaveValue("separate fixture");
+  expect(await b.evaluate(()=>[...document.querySelectorAll("textarea")].some(t=>t.value.includes("Amaro & Co")))).toBe(false);
+});
+test("delayed clipboard rejection cannot reopen canceled generation; newer copy still works",async({page})=>{
+  await loadExample(page);await page.evaluate(()=>{Object.defineProperty(navigator,"clipboard",{value:{writeText:()=>new Promise((_,reject)=>{window.fixtureReject=reject})},configurable:true});document.execCommand=()=>false;});
+  await page.locator("#btn-copy").evaluate(el=>el.click());await expect.poll(()=>page.evaluate(()=>typeof window.fixtureReject)).toBe("function");
+  page.once("dialog",d=>d.accept());await clear(page).click();await page.evaluate(()=>window.fixtureReject(Error("delayed fixture")));
+  await emptyFields(page);await expect(page.locator("dialog[open] textarea")).toHaveCount(0);
+  await page.locator("#site-name").fill("New fixture");await page.locator("#site-url").fill("https://example.invalid");await page.locator("#summary").fill("New text");
+  await disableCopy(page);await page.locator("#btn-copy").evaluate(el=>el.click());await expect(page.locator("dialog[open] textarea")).toHaveValue(/New fixture/);
+});
+test("initial read failure preserves existing storage and exposes warning without implicit write",async({context})=>{
+  const a=await context.newPage();await loadExample(a);const before=await a.evaluate(k=>localStorage.getItem(k),draftKey);
+  await context.addInitScript(key=>{let first=true;const g=Storage.prototype.getItem;Storage.prototype.getItem=function(k){if(k===key&&first){first=false;throw Error("synthetic unavailable read");}return g.call(this,k);};},draftKey);
+  const b=await context.newPage();await b.goto(tool);await emptyFields(b);await expect(b.locator("#draft-status")).toHaveText(/saved draft could not be read/i);
+  expect(await a.evaluate(k=>localStorage.getItem(k),draftKey)).toBe(before);
+  await b.reload(); // the injected failure repeats; neither load is permission to overwrite.
+  expect(await a.evaluate(k=>localStorage.getItem(k),draftKey)).toBe(before);
+});
+
+test("unverified save warns and successful deliberate retry clears stale warning",async({page})=>{
+  await loadExample(page);const before=await page.evaluate(k=>localStorage.getItem(k),draftKey);
+  await page.evaluate(key=>{const s=Storage.prototype.setItem;window.fixtureRestoreSet=()=>Storage.prototype.setItem=s;Storage.prototype.setItem=function(k,v){if(k!==key)return s.call(this,k,v);};},draftKey);
+  await page.locator("#site-name").fill("Fixture unsaved");await expect(page.locator("#draft-status")).toHaveText(/could not be verified as saved/);
+  expect(await page.evaluate(k=>localStorage.getItem(k),draftKey)).toBe(before);
+  await page.evaluate(()=>window.fixtureRestoreSet());await page.locator("#site-name").fill("Fixture verified retry");
+  await expect(page.locator("#draft-status")).toHaveText(/current local draft saved/i);
+  expect(JSON.parse(await page.evaluate(k=>localStorage.getItem(k),draftKey)).siteName).toBe("Fixture verified retry");
+});

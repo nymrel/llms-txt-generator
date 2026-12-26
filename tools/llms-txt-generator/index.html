@@ -681,6 +681,7 @@ Prices shown are before tax."></textarea>
   }
 
   function fillExample() {
+    invalidateDraftCopy();
     if (draftStatus && draftStatus.dataset.state === "ok") setDraftStatus("", "");
     Object.keys(EXAMPLE).forEach(function (k) {
       if (fields[k]) fields[k].value = EXAMPLE[k];
@@ -705,30 +706,40 @@ Prices shown are before tax."></textarea>
     });
   });
 
-  /* ---------- persistence (unchanged) ---------- */
+  /* ---------- persistence ---------- */
 
+  var restoreWarning = false;
+  var saveWarning = false;
   function persist() {
     try {
       var data = {};
       Object.keys(fields).forEach(function (k) { data[k] = fields[k].value; });
-      if (Object.keys(data).some(function (k) { return data[k] !== ""; })) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-      } else {
-        // An empty editor must not recreate a cleared draft on reload.
-        localStorage.removeItem(STORAGE_KEY);
+      var expected = Object.keys(data).some(function (k) { return data[k] !== ""; }) ? JSON.stringify(data) : null;
+      if (expected !== null) localStorage.setItem(STORAGE_KEY, expected);
+      else localStorage.removeItem(STORAGE_KEY);
+      if (localStorage.getItem(STORAGE_KEY) !== expected) throw new Error("Draft readback mismatch");
+      if (restoreWarning || saveWarning) {
+        restoreWarning = false;
+        saveWarning = false;
+        setDraftStatus(expected === null ? "Local draft cleared on this device." : "Current local draft saved on this device.", "ok");
       }
-    } catch (e) { /* storage unavailable — ignore */ }
+    } catch (e) {
+      saveWarning = true;
+      setDraftStatus("The current draft could not be verified as saved. Your work is still in this editor; download it before leaving.", "warning");
+    }
   }
 
   function restore() {
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
+      if (!raw) return true;
       var data = JSON.parse(raw);
+      if (!data || typeof data !== "object" || Array.isArray(data)) return false;
       Object.keys(fields).forEach(function (k) {
         if (typeof data[k] === "string") fields[k].value = data[k];
       });
-    } catch (e) { /* corrupt/blocked storage — ignore */ }
+      return true;
+    } catch (e) { return false; }
   }
 
   /* ---------- explicit local draft reset ---------- */
@@ -742,7 +753,24 @@ Prices shown are before tax."></textarea>
     draftStatus.dataset.state = state || "";
   }
 
+  // A copy operation belongs only to this draft generation. Clearing or
+  // editing must never resurrect its old manual fallback asynchronously.
+  var copyGeneration = 0;
+  var copyDialog = null;
+  function invalidateDraftCopy() {
+    copyGeneration++;
+    if (!copyDialog) return;
+    var field = copyDialog.querySelector("textarea");
+    if (field) field.value = "";
+    if (copyDialog.open) copyDialog.close();
+    copyDialog.remove();
+    copyDialog = null;
+  }
+
   function resetDraftUI() {
+    invalidateDraftCopy();
+    restoreWarning = false;
+    saveWarning = false;
     Object.keys(fields).forEach(function (k) { fields[k].value = ""; });
     isExample = false;
     if (exampleTag) exampleTag.classList.add("is-hidden");
@@ -811,6 +839,7 @@ Prices shown are before tax."></textarea>
 
   Object.keys(fields).forEach(function (k) {
     fields[k].addEventListener("input", function () {
+      invalidateDraftCopy();
       clearExampleFlag();
       if (draftStatus && draftStatus.dataset.state === "ok") setDraftStatus("", "");
       if (validators[k]) runValidation(k);
@@ -823,7 +852,12 @@ Prices shown are before tax."></textarea>
       JB.toast("Fill in site name, URL, and summary first");
       return;
     }
-    JB.copy(outputEl.textContent, "llms.txt copied — paste it into your site root");
+    invalidateDraftCopy();
+    var generation = copyGeneration;
+    JB.copy(outputEl.textContent, "llms.txt copied — paste it into your site root", {
+      isCurrent: function () { return generation === copyGeneration; },
+      onDialog: function (dialog) { if (generation === copyGeneration) copyDialog = dialog; }
+    });
   }
 
   function doDownload() {
@@ -842,8 +876,11 @@ Prices shown are before tax."></textarea>
   if (btnCopyMobile) btnCopyMobile.addEventListener("click", doCopy);
   if (btnDownloadMobile) btnDownloadMobile.addEventListener("click", doDownload);
 
-  restore();
-  generate();
+  var restored = restore();
+  // Rendering is not a user edit. Do not rewrite/remove an unreadable draft.
+  generate(true);
+  restoreWarning = !restored;
+  if (!restored) setDraftStatus("Saved draft could not be read. It was not changed by this page. Edit or explicitly clear to replace it, or reload to try again.", "warning");
 })();
 </script>
 </body>
