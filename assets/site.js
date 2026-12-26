@@ -23,13 +23,17 @@
   };
 
   /* ---------- clipboard ---------- */
-  JB.copy = function (text, msg) {
+  JB.copy = function (text, msg, scope) {
+    // Optional tool-owned generation guard. Existing unscoped callers retain
+    // their behavior. A completed OS clipboard write cannot be undone here.
+    function isCurrent() { return !scope || !scope.isCurrent || scope.isCurrent() === true; }
     var previousFocus = document.activeElement;
     function restoreFocus() {
-      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+      if (isCurrent() && previousFocus && previousFocus.isConnected) previousFocus.focus();
     }
-    function done() { restoreFocus(); JB.toast(msg || "Copied to clipboard"); return true; }
+    function done() { if (!isCurrent()) return false; restoreFocus(); JB.toast(msg || "Copied to clipboard"); return true; }
     function manualCopy() {
+      if (!isCurrent()) return false;
       var dialog = document.createElement("dialog");
       dialog.setAttribute("aria-label", "Copy your result manually");
       dialog.style.cssText = "width:calc(100% - 2rem);max-width:36rem;max-height:90vh;margin:auto;padding:1.25rem;border:1px solid #666;border-radius:12px;background:#fff;color:#222;";
@@ -47,10 +51,12 @@
       close.textContent = "Close";
       close.style.minHeight = "44px";
       close.addEventListener("click", function () { dialog.close(); });
-      dialog.addEventListener("close", function () { dialog.remove(); restoreFocus(); });
+      dialog.addEventListener("close", function () { field.value = ""; dialog.remove(); restoreFocus(); });
       dialog.appendChild(label);
       dialog.appendChild(close);
       document.body.appendChild(dialog);
+      if (scope && scope.onDialog) scope.onDialog(dialog);
+      if (!isCurrent()) { field.value = ""; dialog.remove(); return false; }
       dialog.showModal();
       field.focus();
       field.select();
@@ -58,6 +64,7 @@
       return false;
     }
     function fallback() {
+      if (!isCurrent()) return false;
       var ta = document.createElement("textarea");
       ta.value = text;
       ta.style.position = "fixed";
@@ -70,6 +77,7 @@
       return copied ? done() : manualCopy();
     }
     return Promise.resolve().then(function () {
+      if (!isCurrent()) return false;
       if (navigator.clipboard && navigator.clipboard.writeText) {
         return navigator.clipboard.writeText(text).then(done, fallback);
       }

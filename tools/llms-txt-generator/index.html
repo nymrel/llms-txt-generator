@@ -130,7 +130,10 @@
      origin regardless of specificity). One !important utility sidesteps it. */
   .is-hidden { display: none !important; }
 
-  .controls-top { display: flex; justify-content: flex-end; margin-bottom: 1.1rem; }
+  .controls-top { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-bottom: 0.5rem; }
+  .draft-clear { min-height: 44px; }
+  #draft-status { margin: 0 0 0.6rem; }
+  #draft-status:empty { margin: 0; padding: 0; }
 
   .ghost-example { font-family: var(--font-mono); font-size: 0.74rem; color: var(--ink-faint); margin: -2px 0 6px; }
   .ghost-example code { color: var(--ink-dim); }
@@ -198,8 +201,10 @@
         </div>
 
         <div class="controls-top">
+          <button class="btn btn-sm draft-clear" id="btn-clear-draft" type="button">Clear local draft</button>
           <button class="try-btn" id="btn-try" type="button">Try an example</button>
         </div>
+        <p class="help" id="draft-status" role="status" aria-live="polite" aria-atomic="true"></p>
 
         <label class="field">
           <span class="lab"><span>What's your site called? <span class="req-star">*</span></span><span class="code-chip">site name</span></span>
@@ -535,7 +540,7 @@ Prices shown are before tax."></textarea>
 
   /* ---------- generate (same output logic, presentation wiring added) ---------- */
 
-  function generate() {
+  function generate(skipPersist) {
     var siteName = fields.siteName.value.trim();
     var siteUrl = fields.siteUrl.value.trim();
     var summary = fields.summary.value.trim();
@@ -558,7 +563,10 @@ Prices shown are before tax."></textarea>
       emptyStateEl.classList.remove("is-hidden");
       codeboxBody.classList.add("is-hidden");
       codebox.classList.add("is-empty");
-      persist();
+      // Hidden output is still DOM content: erase the obsolete result.
+      outputEl.textContent = "";
+      setLineNumbers("");
+      if (skipPersist !== true) persist();
       return;
     }
 
@@ -582,7 +590,7 @@ Prices shown are before tax."></textarea>
     emptyStateEl.classList.add("is-hidden");
     codeboxBody.classList.remove("is-hidden");
     codebox.classList.remove("is-empty");
-    persist();
+    if (skipPersist !== true) persist();
   }
 
   /* ---------- inline validation ---------- */
@@ -673,6 +681,8 @@ Prices shown are before tax."></textarea>
   }
 
   function fillExample() {
+    invalidateDraftCopy();
+    if (draftStatus && draftStatus.dataset.state === "ok") setDraftStatus("", "");
     Object.keys(EXAMPLE).forEach(function (k) {
       if (fields[k]) fields[k].value = EXAMPLE[k];
     });
@@ -696,26 +706,118 @@ Prices shown are before tax."></textarea>
     });
   });
 
-  /* ---------- persistence (unchanged) ---------- */
+  /* ---------- persistence ---------- */
 
+  var restoreWarning = false;
+  var saveWarning = false;
   function persist() {
     try {
       var data = {};
       Object.keys(fields).forEach(function (k) { data[k] = fields[k].value; });
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-    } catch (e) { /* storage unavailable — ignore */ }
+      var expected = Object.keys(data).some(function (k) { return data[k] !== ""; }) ? JSON.stringify(data) : null;
+      if (expected !== null) localStorage.setItem(STORAGE_KEY, expected);
+      else localStorage.removeItem(STORAGE_KEY);
+      if (localStorage.getItem(STORAGE_KEY) !== expected) throw new Error("Draft readback mismatch");
+      if (restoreWarning || saveWarning) {
+        restoreWarning = false;
+        saveWarning = false;
+        setDraftStatus(expected === null ? "Local draft cleared on this device." : "Current local draft saved on this device.", "ok");
+      }
+    } catch (e) {
+      saveWarning = true;
+      setDraftStatus("The current draft could not be verified as saved. Your work is still in this editor; download it before leaving.", "warning");
+    }
   }
 
   function restore() {
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
+      if (!raw) return true;
       var data = JSON.parse(raw);
+      if (!data || typeof data !== "object" || Array.isArray(data)) return false;
       Object.keys(fields).forEach(function (k) {
         if (typeof data[k] === "string") fields[k].value = data[k];
       });
-    } catch (e) { /* corrupt/blocked storage — ignore */ }
+      return true;
+    } catch (e) { return false; }
   }
+
+  /* ---------- explicit local draft reset ---------- */
+
+  var draftStatus = document.getElementById("draft-status");
+  var btnClearDraft = document.getElementById("btn-clear-draft");
+
+  function setDraftStatus(message, state) {
+    if (!draftStatus) return;
+    draftStatus.textContent = message;
+    draftStatus.dataset.state = state || "";
+  }
+
+  // A copy operation belongs only to this draft generation. Clearing or
+  // editing must never resurrect its old manual fallback asynchronously.
+  var copyGeneration = 0;
+  var copyDialog = null;
+  function invalidateDraftCopy() {
+    copyGeneration++;
+    if (!copyDialog) return;
+    var field = copyDialog.querySelector("textarea");
+    if (field) field.value = "";
+    if (copyDialog.open) copyDialog.close();
+    copyDialog.remove();
+    copyDialog = null;
+  }
+
+  function resetDraftUI() {
+    invalidateDraftCopy();
+    restoreWarning = false;
+    saveWarning = false;
+    Object.keys(fields).forEach(function (k) { fields[k].value = ""; });
+    isExample = false;
+    if (exampleTag) exampleTag.classList.add("is-hidden");
+    touched = {};
+    Object.keys(validators).forEach(function (key) {
+      fields[key].classList.remove("ok", "err");
+      if (msgEls[key]) {
+        msgEls[key].textContent = "";
+        msgEls[key].classList.remove("ok", "err");
+        msgEls[key].classList.add("is-hidden");
+      }
+    });
+    generate(true);
+  }
+
+  function removeOwnDraft() {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+      return localStorage.getItem(STORAGE_KEY) === null;
+    } catch (e) { return false; }
+  }
+
+  if (btnClearDraft) {
+    btnClearDraft.addEventListener("click", function () {
+      if (!window.confirm("Clear this local draft? Only on this device; downloaded files and paid access are unchanged.")) {
+        btnClearDraft.focus();
+        return;
+      }
+      resetDraftUI();
+      if (removeOwnDraft()) {
+        setDraftStatus("Local draft cleared on this device.", "ok");
+      } else {
+        setDraftStatus("Fields cleared; the saved copy could not be verified as removed. Check this site's browser storage.", "warning");
+      }
+      fields.siteName.focus();
+    });
+  }
+
+  window.addEventListener("storage", function (event) {
+    if (event.key !== STORAGE_KEY || event.newValue !== null) return;
+    try {
+      // A stale removal event must not erase a newer draft from another tab.
+      if (event.storageArea !== localStorage || localStorage.getItem(STORAGE_KEY) !== null) return;
+    } catch (e) { return; }
+    resetDraftUI();
+    setDraftStatus("Local draft cleared in another tab.", "ok");
+  });
 
   /* ---------- first-run hint ---------- */
 
@@ -737,7 +839,9 @@ Prices shown are before tax."></textarea>
 
   Object.keys(fields).forEach(function (k) {
     fields[k].addEventListener("input", function () {
+      invalidateDraftCopy();
       clearExampleFlag();
+      if (draftStatus && draftStatus.dataset.state === "ok") setDraftStatus("", "");
       if (validators[k]) runValidation(k);
       generate();
     });
@@ -748,7 +852,12 @@ Prices shown are before tax."></textarea>
       JB.toast("Fill in site name, URL, and summary first");
       return;
     }
-    JB.copy(outputEl.textContent, "llms.txt copied — paste it into your site root");
+    invalidateDraftCopy();
+    var generation = copyGeneration;
+    JB.copy(outputEl.textContent, "llms.txt copied — paste it into your site root", {
+      isCurrent: function () { return generation === copyGeneration; },
+      onDialog: function (dialog) { if (generation === copyGeneration) copyDialog = dialog; }
+    });
   }
 
   function doDownload() {
@@ -767,8 +876,11 @@ Prices shown are before tax."></textarea>
   if (btnCopyMobile) btnCopyMobile.addEventListener("click", doCopy);
   if (btnDownloadMobile) btnDownloadMobile.addEventListener("click", doDownload);
 
-  restore();
-  generate();
+  var restored = restore();
+  // Rendering is not a user edit. Do not rewrite/remove an unreadable draft.
+  generate(true);
+  restoreWarning = !restored;
+  if (!restored) setDraftStatus("Saved draft could not be read. It was not changed by this page. Edit or explicitly clear to replace it, or reload to try again.", "warning");
 })();
 </script>
 </body>
